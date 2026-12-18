@@ -1,121 +1,301 @@
-import 'package:flutter/material.dart';
+import 'dart:io';
 
-void main() {
-  runApp(const MyApp());
+import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:record/record.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+// Supplied at build time so no project URL or key lives in the source:
+//   flutter run --dart-define-from-file=env.json
+// See env.example.json. Only ever use the publishable (anon) key here,
+// never the service_role / secret key.
+const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
+const supabasePublishableKey =
+    String.fromEnvironment('SUPABASE_PUBLISHABLE_KEY');
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  if (supabaseUrl.isEmpty || supabasePublishableKey.isEmpty) {
+    runApp(const MissingConfigApp());
+    return;
+  }
+  await Supabase.initialize(
+    url: supabaseUrl,
+    publishableKey: supabasePublishableKey,
+  );
+  runApp(const CareNotesApp());
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+class MissingConfigApp extends StatelessWidget {
+  const MissingConfigApp({super.key});
 
-  // This widget is the root of your application.
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Flutter Demo',
-      theme: ThemeData(
-        // This is the theme of your application.
-        //
-        // TRY THIS: Try running your application with "flutter run". You'll see
-        // the application has a purple toolbar. Then, without quitting the app,
-        // try changing the seedColor in the colorScheme below to Colors.green
-        // and then invoke "hot reload" (save your changes or press the "hot
-        // reload" button in a Flutter-supported IDE, or press "r" if you used
-        // the command line to start the app).
-        //
-        // Notice that the counter didn't reset back to zero; the application
-        // state is not lost during the reload. To reset the state, use hot
-        // restart instead.
-        //
-        // This works for code too, not just values: Most code changes can be
-        // tested with just a hot reload.
-        colorScheme: .fromSeed(seedColor: Colors.deepPurple),
+    return const MaterialApp(
+      home: Scaffold(
+        body: Padding(
+          padding: EdgeInsets.all(24),
+          child: Center(
+            child: Text(
+              'Supabase is not configured.\n\n'
+              'Copy env.example.json to env.json, fill in your project URL '
+              'and publishable key, then run:\n\n'
+              'flutter run --dart-define-from-file=env.json',
+            ),
+          ),
+        ),
       ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
     );
   }
 }
 
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
-
-  // This widget is the home page of your application. It is stateful, meaning
-  // that it has a State object (defined below) that contains fields that affect
-  // how it looks.
-
-  // This class is the configuration for the state. It holds the values (in this
-  // case the title) provided by the parent (in this case the App widget) and
-  // used by the build method of the State. Fields in a Widget subclass are
-  // always marked "final".
-
-  final String title;
+class CareNotesApp extends StatelessWidget {
+  const CareNotesApp({super.key});
 
   @override
-  State<MyHomePage> createState() => _MyHomePageState();
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'AI Care Notes Demo',
+      theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
+      home: const DemoHomePage(),
+    );
+  }
 }
 
-class _MyHomePageState extends State<MyHomePage> {
-  int _counter = 0;
+class DemoHomePage extends StatefulWidget {
+  const DemoHomePage({super.key});
 
-  void _incrementCounter() {
+  @override
+  State<DemoHomePage> createState() => _DemoHomePageState();
+}
+
+class _DemoHomePageState extends State<DemoHomePage> {
+  final supabase = Supabase.instance.client;
+  final recorder = AudioRecorder();
+
+  String? visitId;
+  String? audioPath;
+  bool isRecording = false;
+  bool busy = false;
+  String output = 'Sign in, create a demo visit, then record a note.';
+
+  Future<void> signIn() async {
+    final emailController = TextEditingController();
+    final passwordController = TextEditingController();
+
+    final credentials = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Demo staff sign-in'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: emailController,
+              decoration: const InputDecoration(labelText: 'Test email'),
+            ),
+            TextField(
+              controller: passwordController,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: 'Password'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, {
+              'email': emailController.text.trim(),
+              'password': passwordController.text,
+            }),
+            child: const Text('Sign in'),
+          ),
+        ],
+      ),
+    );
+
+    if (credentials == null) return;
+    try {
+      await supabase.auth.signInWithPassword(
+        email: credentials['email']!,
+        password: credentials['password']!,
+      );
+      setState(() => output = 'Signed in as ${supabase.auth.currentUser!.email}');
+    } catch (e) {
+      setState(() => output = 'Sign-in failed: $e');
+    }
+  }
+
+  Future<void> createDemoVisit() async {
+    final user = supabase.auth.currentUser;
+    if (user == null) {
+      setState(() => output = 'Please sign in first.');
+      return;
+    }
+
+    try {
+      final row = await supabase.from('care_visits').insert({
+        'user_id': user.id,
+        'service_user_label': 'Demo service user Alex',
+        'notes': 'Fictional training record',
+        'status': 'draft',
+      }).select('id').single();
+
+      setState(() {
+        // care_visits.id is bigint in the live database (uuid in older
+        // migrations), so read it either way.
+        visitId = row['id'].toString();
+        output = 'Created fictional demo visit: $visitId';
+      });
+    } catch (e) {
+      setState(() => output = 'Could not create visit: $e');
+    }
+  }
+
+  Future<void> startRecording() async {
+    if (visitId == null) {
+      setState(() => output = 'Create a demo visit first.');
+      return;
+    }
+    final hasPermission = await recorder.hasPermission();
+    if (!hasPermission) {
+      setState(() => output = 'Microphone permission was not granted.');
+      return;
+    }
+
+    final directory = await getTemporaryDirectory();
+    audioPath = '${directory.path}/visit-note-${DateTime.now().millisecondsSinceEpoch}.m4a';
+
+    await recorder.start(
+      const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 128000, sampleRate: 44100),
+      path: audioPath!,
+    );
+
     setState(() {
-      // This call to setState tells the Flutter framework that something has
-      // changed in this State, which causes it to rerun the build method below
-      // so that the display can reflect the updated values. If we changed
-      // _counter without calling setState(), then the build method would not be
-      // called again, and so nothing would appear to happen.
-      _counter++;
+      isRecording = true;
+      output = 'Recording a fictional demo note...';
     });
+  }
+
+  Future<void> stopAndProcess() async {
+    if (!isRecording || audioPath == null || visitId == null) return;
+
+    setState(() {
+      busy = true;
+      output = 'Stopping recording and uploading audio...';
+    });
+
+    try {
+      final path = await recorder.stop();
+      setState(() => isRecording = false);
+      if (path == null) throw Exception('No audio file was created.');
+
+      final user = supabase.auth.currentUser;
+      if (user == null) throw Exception('Please sign in again.');
+
+      final storagePath = '${user.id}/$visitId.m4a';
+      final file = File(path);
+
+      await supabase.storage.from('visit-audio').upload(
+        storagePath,
+        file,
+        fileOptions: const FileOptions(
+          contentType: 'audio/mp4',
+          upsert: true,
+        ),
+      );
+
+      setState(() => output = 'Audio uploaded. Transcribing and preparing draft...');
+
+      final result = await supabase.functions.invoke(
+        'process-visit-audio',
+        body: {
+          'visit_id': visitId,
+          'storage_path': storagePath,
+        },
+      );
+
+      if (result.status < 200 || result.status >= 300) {
+        throw Exception(result.data);
+      }
+
+      final data = result.data as Map<String, dynamic>;
+      setState(() {
+        output = '''
+TRANSCRIPT
+
+${data['transcript']}
+
+AI SUMMARY DRAFT
+
+${data['summary']}
+
+Status: ${data['status']}
+Human review required: ${data['requires_human_review']}
+''';
+      });
+    } catch (e) {
+      setState(() => output = 'Processing failed: $e');
+    } finally {
+      setState(() => busy = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    recorder.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    // This method is rerun every time setState is called, for instance as done
-    // by the _incrementCounter method above.
-    //
-    // The Flutter framework has been optimized to make rerunning build methods
-    // fast, so that you can just rebuild anything that needs updating rather
-    // than having to individually change instances of widgets.
+    final user = supabase.auth.currentUser;
     return Scaffold(
-      appBar: AppBar(
-        // TRY THIS: Try changing the color here to a specific color (to
-        // Colors.amber, perhaps?) and trigger a hot reload to see the AppBar
-        // change color while the other colors stay the same.
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        // Here we take the value from the MyHomePage object that was created by
-        // the App.build method, and use it to set our appbar title.
-        title: Text(widget.title),
-      ),
-      body: Center(
-        // Center is a layout widget. It takes a single child and positions it
-        // in the middle of the parent.
+      appBar: AppBar(title: const Text('AI Care Notes — Demo')),
+      body: Padding(
+        padding: const EdgeInsets.all(16),
         child: Column(
-          // Column is also a layout widget. It takes a list of children and
-          // arranges them vertically. By default, it sizes itself to fit its
-          // children horizontally, and tries to be as tall as its parent.
-          //
-          // Column has various properties to control how it sizes itself and
-          // how it positions its children. Here we use mainAxisAlignment to
-          // center the children vertically; the main axis here is the vertical
-          // axis because Columns are vertical (the cross axis would be
-          // horizontal).
-          //
-          // TRY THIS: Invoke "debug painting" (choose the "Toggle Debug Paint"
-          // action in the IDE, or press "p" in the console), to see the
-          // wireframe for each widget.
-          mainAxisAlignment: .center,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text('You have pushed the button this many times:'),
-            Text(
-              '$_counter',
-              style: Theme.of(context).textTheme.headlineMedium,
+            Text(user == null ? 'Not signed in' : 'Signed in: ${user.email}'),
+            const SizedBox(height: 12),
+            OutlinedButton(
+              onPressed: signIn,
+              child: const Text('Sign in with test account'),
+            ),
+            FilledButton(
+              onPressed: busy ? null : createDemoVisit,
+              child: const Text('Create demo visit'),
+            ),
+            const SizedBox(height: 8),
+            FilledButton.icon(
+              onPressed: busy || isRecording ? null : startRecording,
+              icon: const Icon(Icons.mic),
+              label: const Text('Start recording'),
+            ),
+            FilledButton.tonalIcon(
+              onPressed: busy || !isRecording ? null : stopAndProcess,
+              icon: const Icon(Icons.stop),
+              label: const Text('Stop and process'),
+            ),
+            if (busy) const LinearProgressIndicator(),
+            const SizedBox(height: 16),
+            const Text('Result', style: TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            Expanded(
+              child: SingleChildScrollView(
+                child: SelectableText(output),
+              ),
+            ),
+            const Text(
+              'Fictional demo only. AI output is unapproved until checked by a human.',
+              style: TextStyle(fontSize: 12, color: Colors.deepOrange),
             ),
           ],
         ),
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _incrementCounter,
-        tooltip: 'Increment',
-        child: const Icon(Icons.add),
       ),
     );
   }

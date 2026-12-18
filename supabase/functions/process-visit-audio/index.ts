@@ -59,13 +59,15 @@ Deno.serve(async (req: Request) => {
     }
 
     const body = await req.json();
-    const visitId = body?.visit_id;
+    // care_visits.id is bigint in the live database; older setups used uuid.
+    // Accept either, sent as a number or a string.
+    const visitId = body?.visit_id == null ? null : String(body.visit_id);
     const storagePath = body?.storage_path;
 
     if (
-      typeof visitId !== "string" ||
+      visitId === null ||
       typeof storagePath !== "string" ||
-      !/^[0-9a-f-]{36}$/i.test(visitId)
+      !/^(\d{1,19}|[0-9a-f-]{36})$/i.test(visitId)
     ) {
       return jsonResponse({ error: "visit_id and storage_path are required" }, 400);
     }

@@ -1,0 +1,4 @@
+project_id = "ai-care-notes"
+
+[functions.process-visit-audio]
+verify_jwt = true

@@ -1,17 +1,23 @@
 # ai_care
 
-Project for care service with AI
+Project for care service with AI.
 
-## Getting Started
+## Running the app against Supabase
 
-This project is a starting point for a Flutter application.
+1. Copy `env.example.json` to `env.json` (it is git-ignored) and fill in:
+   - `SUPABASE_URL`: Supabase dashboard > Project Settings > API > Project URL
+   - `SUPABASE_PUBLISHABLE_KEY`: the **publishable** (or legacy anon) key.
+     Never put the `service_role` / secret key in the app.
+2. Run:
 
-A few resources to get you started if this is your first Flutter project:
+   ```sh
+   flutter pub get
+   flutter run --dart-define-from-file=env.json
+   ```
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+Without `env.json` the app starts on a "Supabase is not configured" screen.
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+The voice-note demo records on Android, iOS and macOS. It needs a test user
+in Supabase Auth, the `visit-audio` storage bucket and the
+`process-visit-audio` edge function deployed with `OPENAI_API_KEY` set
+(`supabase secrets set OPENAI_API_KEY=...`).
